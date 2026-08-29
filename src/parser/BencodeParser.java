@@ -5,23 +5,24 @@ import model.BencodeString;
 import model.BencodeInteger;
 import model.BencodeList;
 import model.BencodeDictionary;
-import java.util.LinkedHashMap;
-import java.util.Map;
+
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public class BencodeParser {
-    private String data;
+    private byte[] data; // Upgraded from String
     private int position;
 
-    public BencodeParser(String data) {
+    public BencodeParser(byte[] data) {
         this.data = data;
         this.position = 0;
     }
 
-    // The Master Router: Decides what type of data is coming next
     public BencodeElement parseNext() {
-        char current = data.charAt(position);
+        char current = (char) data[position]; // Read byte as char for routing
         
         if (Character.isDigit(current)) {
             return parseString();
@@ -30,79 +31,75 @@ public class BencodeParser {
         } else if (current == 'l') {
             return parseList();
         } else if (current == 'd') {
-            return parseDictionary(); // Replaced the throw exception line up next!");
+            return parseDictionary(); 
         } else {
             throw new IllegalArgumentException("Unknown Bencode format at position " + position);
         }
     }
 
-    // Parses strings formatted like "4:spam"
     public BencodeString parseString() {
-        int colonIndex = data.indexOf(':', position);
-        if (colonIndex == -1) {
-            throw new IllegalArgumentException("Invalid string format: missing colon");
+        int colonIndex = position;
+        while (data[colonIndex] != ':') {
+            colonIndex++;
         }
 
-        String lengthStr = data.substring(position, colonIndex);
+        // Extract the length number
+        String lengthStr = new String(data, position, colonIndex - position, StandardCharsets.UTF_8);
         int length = Integer.parseInt(lengthStr);
 
         int stringStart = colonIndex + 1;
-        String extractedText = data.substring(stringStart, stringStart + length);
+        byte[] extractedBytes = new byte[length];
+        
+        // Copy the exact raw bytes
+        System.arraycopy(data, stringStart, extractedBytes, 0, length);
 
         position = stringStart + length;
-
-        return new BencodeString(extractedText);
+        return new BencodeString(extractedBytes);
     }
 
-    // Parses integers formatted like "i3e"
     public BencodeInteger parseInteger() {
-        if (data.charAt(position) != 'i') {
+        if ((char) data[position] != 'i') {
             throw new IllegalArgumentException("Invalid integer format: must start with 'i'");
         }
 
-        int eIndex = data.indexOf('e', position);
-        if (eIndex == -1) {
-            throw new IllegalArgumentException("Invalid integer format: missing 'e'");
+        int eIndex = position;
+        while (data[eIndex] != 'e') {
+            eIndex++;
         }
 
-        String numberStr = data.substring(position + 1, eIndex);
+        String numberStr = new String(data, position + 1, eIndex - (position + 1), StandardCharsets.UTF_8);
         long extractedNumber = Long.parseLong(numberStr);
 
         position = eIndex + 1;
-
         return new BencodeInteger(extractedNumber);
     }
 
-    // Parses lists formatted like "l4:spami3ee"
     public BencodeList parseList() {
-        position++; // Move past the opening 'l'
+        position++; 
         List<BencodeElement> elements = new ArrayList<>();
 
-        // Keep parsing elements until we hit the closing 'e'
-        while (data.charAt(position) != 'e') {
-            elements.add(parseNext()); // Dynamically parse the next item
+        while ((char) data[position] != 'e') {
+            elements.add(parseNext());
         }
 
-        position++; // Move past the closing 'e'
+        position++; 
         return new BencodeList(elements);
     }
-    // Parses dictionaries formatted like "d3:cow3:moo4:spami3ee"
+
     public BencodeDictionary parseDictionary() {
-        position++; // Move past the opening 'd'
+        position++; 
         Map<String, BencodeElement> map = new LinkedHashMap<>();
 
-        // Keep parsing key-value pairs until we hit the closing 'e'
-        while (data.charAt(position) != 'e') {
-            // In Bencode, dictionary keys are ALWAYS strings
-            BencodeString key = parseString();
+        while ((char) data[position] != 'e') {
+            BencodeString keyObj = parseString();
+            // Dictionary keys are always readable text, so we convert them back to Strings
+            String key = new String(keyObj.getBytes(), StandardCharsets.UTF_8);
             
-            // The value can be anything, so we send it back through the master router
             BencodeElement value = parseNext();
-            
-            map.put(key.getValue(), value);
+            map.put(key, value);
         }
 
-        position++; // Move past the closing 'e'
+        position++; 
         return new BencodeDictionary(map);
     }
 }

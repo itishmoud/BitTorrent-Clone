@@ -1,18 +1,21 @@
 package model;
 
-public class BencodeString implements BencodeElement {
-    private final String value;
+import java.nio.charset.StandardCharsets;
 
-    public BencodeString(String value) {
+public class BencodeString implements BencodeElement {
+    private final byte[] value;
+
+    public BencodeString(byte[] value) {
         this.value = value;
     }
 
-    public String getValue() {
+    public byte[] getBytes() {
         return value;
     }
 
+    // We can safely convert to text for debugging and printing
     @Override
     public String toString() {
-        return value;
+        return new String(value, StandardCharsets.UTF_8);
     }
 }
