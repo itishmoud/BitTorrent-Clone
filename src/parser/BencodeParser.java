@@ -8,21 +8,27 @@ import model.BencodeDictionary;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 public class BencodeParser {
-    private byte[] data; // Upgraded from String
+    private byte[] data;
     private int position;
+    private byte[] rawInfoBytes; // Stores exact raw bytes of the 'info' dictionary
 
     public BencodeParser(byte[] data) {
         this.data = data;
         this.position = 0;
     }
 
+    public byte[] getRawInfoBytes() {
+        return rawInfoBytes;
+    }
+
     public BencodeElement parseNext() {
-        char current = (char) data[position]; // Read byte as char for routing
+        char current = (char) data[position];
         
         if (Character.isDigit(current)) {
             return parseString();
@@ -43,14 +49,11 @@ public class BencodeParser {
             colonIndex++;
         }
 
-        // Extract the length number
         String lengthStr = new String(data, position, colonIndex - position, StandardCharsets.UTF_8);
         int length = Integer.parseInt(lengthStr);
 
         int stringStart = colonIndex + 1;
         byte[] extractedBytes = new byte[length];
-        
-        // Copy the exact raw bytes
         System.arraycopy(data, stringStart, extractedBytes, 0, length);
 
         position = stringStart + length;
@@ -92,10 +95,17 @@ public class BencodeParser {
 
         while ((char) data[position] != 'e') {
             BencodeString keyObj = parseString();
-            // Dictionary keys are always readable text, so we convert them back to Strings
             String key = new String(keyObj.getBytes(), StandardCharsets.UTF_8);
-            
+
+            int valueStart = position;
             BencodeElement value = parseNext();
+            int valueEnd = position;
+
+            // Capture the exact raw bytes of the top-level 'info' dictionary
+            if (key.equals("info") && rawInfoBytes == null) {
+                rawInfoBytes = Arrays.copyOfRange(data, valueStart, valueEnd);
+            }
+
             map.put(key, value);
         }
 
