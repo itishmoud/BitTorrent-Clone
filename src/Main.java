@@ -2,17 +2,21 @@ import model.BencodeDictionary;
 import model.Peer;
 import model.TorrentMetadata;
 import network.DhtClient;
-import network.PeerConnection;
 import parser.BencodeParser;
+import swarm.PeerWorker;
+import swarm.PieceManager;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
-import java.security.MessageDigest;
-import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class Main {
+    private static final int WORKER_THREADS = 20;
+    private static final int TARGET_PIECES = 20; // ~5.2 MB test slice (set to metadata.getPieceCount() for full ISO)
+
     public static void main(String[] args) {
         try {
             String filePath = "../ubuntu-26.04-desktop-amd64.iso.torrent";
@@ -24,11 +28,11 @@ public class Main {
 
             byte[] peerId = "-JT0001-123456789012".getBytes(StandardCharsets.US_ASCII);
 
-            // Phase 3: Discover peers purely through the decentralized DHT (no tracker)
+            // 1. Discover peers through the decentralized DHT
             List<Peer> peers;
             try (DhtClient dht = new DhtClient()) {
                 System.out.println("Discovering peers via global DHT...");
-                peers = dht.findPeers(metadata.getInfoHash(), 20, 40);
+                peers = dht.findPeers(metadata.getInfoHash(), 60, 40);
             }
 
             if (peers.isEmpty()) {
@@ -36,51 +40,46 @@ public class Main {
                 return;
             }
 
-            System.out.println("\nAttempting trackerless download from " + peers.size() + " DHT peers...");
+            String outputFile = "../ubuntu_swarm_test.bin";
+            System.out.println("\nStarting Phase 4 Swarm: " + peers.size() + " peers | "
+                    + WORKER_THREADS + " parallel workers | Target: " + TARGET_PIECES + " pieces\n");
 
-            // Try peers one by one (random home peers may be behind firewalls or choked)
-            for (Peer targetPeer : peers) {
-                System.out.println("\nTrying peer: " + targetPeer);
-                try (PeerConnection connection = new PeerConnection(targetPeer)) {
-                    byte[] remotePeerId = connection.performHandshake(metadata.getInfoHash(), peerId);
-                    System.out.println("Handshake SUCCESS! Remote Peer: "
-                            + new String(remotePeerId, StandardCharsets.US_ASCII));
+            long startTime = System.currentTimeMillis();
 
-                    PeerConnection.DownloadedPiece piece = connection.downloadAvailablePiece(metadata);
+            // 2. Launch parallel peer workers using daemon threads so JVM exits cleanly once target is reached
+            ExecutorService pool = Executors.newFixedThreadPool(WORKER_THREADS, runnable -> {
+                Thread t = new Thread(runnable);
+                t.setDaemon(true);
+                return t;
+            });
 
-                    byte[] expectedHash = Arrays.copyOfRange(
-                            metadata.getPieces(), piece.index * 20, (piece.index + 1) * 20
-                    );
-                    byte[] actualHash = MessageDigest.getInstance("SHA-1").digest(piece.data);
-
-                    System.out.println("Expected SHA-1: " + bytesToHex(expectedHash));
-                    System.out.println("Actual   SHA-1: " + bytesToHex(actualHash));
-
-                    if (Arrays.equals(expectedHash, actualHash)) {
-                        String outFile = "../dht_piece_" + piece.index + ".bin";
-                        Files.write(Paths.get(outFile), piece.data);
-                        System.out.println("\nPHASE 3 VERIFIED! Trackerless download saved to " + outFile);
-                        return;
-                    } else {
-                        System.out.println("Hash mismatch from " + targetPeer + ", trying next peer...");
-                    }
-                } catch (Exception e) {
-                    System.out.println("Skipped " + targetPeer + " (" + e.getMessage() + ")");
+            try (PieceManager pieceManager = new PieceManager(metadata, outputFile, TARGET_PIECES)) {
+                for (Peer peer : peers) {
+                    pool.submit(new PeerWorker(peer, metadata, peerId, pieceManager));
                 }
-            }
+                pool.shutdown();
 
-            System.out.println("Tried all discovered peers without completing a piece.");
+                while (!pieceManager.isComplete() && !pool.isTerminated()) {
+                    Thread.sleep(250);
+                }
+
+                pool.shutdownNow();
+
+                long elapsedMs = Math.max(1, System.currentTimeMillis() - startTime);
+                long downloadedBytes = (long) pieceManager.getCompletedCount() * metadata.getPieceLength();
+                double speedKBs = (downloadedBytes / 1024.0) / (elapsedMs / 1000.0);
+
+                System.out.println("\n=== Swarm Download Summary ===");
+                System.out.printf("Verified Pieces : %d / %d%n",
+                        pieceManager.getCompletedCount(), pieceManager.getTargetPieces());
+                System.out.printf("Data Written    : %.2f MB -> %s%n",
+                        downloadedBytes / (1024.0 * 1024.0), outputFile);
+                System.out.printf("Elapsed Time    : %.2f seconds (Avg: %.1f KB/s)%n",
+                        elapsedMs / 1000.0, speedKBs);
+            }
 
         } catch (Exception e) {
             e.printStackTrace();
         }
-    }
-
-    private static String bytesToHex(byte[] bytes) {
-        StringBuilder sb = new StringBuilder();
-        for (byte b : bytes) {
-            sb.append(String.format("%02x", b));
-        }
-        return sb.toString();
     }
 }
